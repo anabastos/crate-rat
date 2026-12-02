@@ -23,8 +23,8 @@ local tracks (with cover art and metadata) right from the terminal.
   login — just a Client ID/Secret from Settings).
 - **Tidal import + download**: paste a Tidal playlist link to link it (looks up just the name via
   the app-only Client ID/Secret); pressing `D` then downloads the whole playlist in one go via the
-  externally-installed [`tidal-dl-ng`](https://github.com/exislow/tidal-dl-ng) `dl <link>` (needs
-  its own real Tidal login/subscription — Crate Rat just calls it).
+  externally-installed [`tidal-dl-ng`](https://github.com/Radexito/tidal-dl-ng-For-DJ) `dl <link>`
+  (needs its own real Tidal login/subscription — Crate Rat just calls it).
 - **Spotify → Tidal → download**: for a Spotify-imported (metadata-only) playlist, find each
   track on Tidal and download it via `tidal-dl-ng` track by track instead.
 - **One library, no duplicated metadata**: every track found in any playlist (local file or
@@ -145,9 +145,21 @@ background so the UI never freezes; `Esc` cancels one in progress.
 2. Set both in `s` (Settings) — used for catalog search only (app-only Client Credentials flow,
    no user login).
 3. To actually download audio (`D` on a Tidal- or Spotify-linked playlist), separately install and
-   log into [`tidal-dl-ng`](https://github.com/exislow/tidal-dl-ng) (`pip install tidal-dl-ng`) —
-   that needs your own Tidal subscription and its own login, unrelated to the Client ID/Secret
-   above.
+   log into `tidal-dl-ng` — that needs your own Tidal subscription and its own login, unrelated to
+   the Client ID/Secret above.
+
+   **The old `pip install tidal-dl-ng` no longer works**: upstream `exislow/tidal-dl-ng` was taken
+   off GitHub and PyPI in July 2026. Install the maintained fork instead — it ships the same
+   `tidal-dl-ng` binary that Crate Rat calls:
+
+   ```bash
+   uv tool install "git+https://github.com/Radexito/tidal-dl-ng-For-DJ"
+   # pipx works too:
+   # pipx install "tidal-dl-ng-for-dj @ git+https://github.com/Radexito/tidal-dl-ng-For-DJ"
+   ```
+
+   Then run `tidal-dl-ng` once (or let the first `D` do it) and open the link it prints to authorize
+   your account — it is a device login, valid for ~5 minutes.
 
 ## Direction
 
