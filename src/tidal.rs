@@ -463,7 +463,7 @@ fn run_tidal_dl_ng(args: &[&str], timeout: Duration, mut on_line: impl FnMut(&st
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("could not run tidal-dl-ng (is it installed and on PATH?): {error}"))?;
+        .map_err(|error| format!("could not run tidal-dl-ng (is it installed and on PATH? install it with https://github.com/anabastos/tidal-rat): {error}"))?;
 
     // Two reader threads drain stdout/stderr into a shared channel as lines arrive (both — not
     // just one — because reading only one pipe while the other fills up is a classic way to
