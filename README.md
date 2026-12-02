@@ -2,6 +2,9 @@
 
 A terminal crate manager for DJs who keep the same playlists mirrored across multiple drives.
 
+**Página do projeto:** [portellolabs.co/crate-rat](https://portellolabs.co/crate-rat) — o que é, o
+que faz e a tabela de teclas, pra mandar pra quem não vai ler README.
+
 ## Status
 
 A runnable ratatui app. A "crate" is a named set of local folder paths meant to hold the same
