@@ -396,14 +396,24 @@ pub fn download_playlist_via_tidal_dl_ng(playlist_url: &str, on_line: impl FnMut
 /// (never shaped like `name = value`) still comes through untouched.
 struct NoiseFilter {
     hidden: usize,
+    /// Set when the CLI dies with `No module named 'config'` — the signature of a tidal-dl-ng
+    /// installed with pip instead of the tidal-rat snapshot.
+    broken_pip_install: bool,
 }
 
 impl NoiseFilter {
     fn new() -> Self {
-        NoiseFilter { hidden: 0 }
+        NoiseFilter { hidden: 0, broken_pip_install: false }
     }
 
     fn filter(&mut self, line: &str, on_line: &mut dyn FnMut(&str)) {
+        if is_pip_config_error(line) {
+            self.broken_pip_install = true;
+            self.flush(on_line);
+            on_line("tidal-dl-ng quebrado (veio de um pip install): reinstale pelo snapshot:");
+            on_line("  uv tool install --force \"git+https://github.com/anabastos/tidal-rat\"");
+            return;
+        }
         if is_expected_ffmpeg_warning(line) {
             return;
         }
@@ -434,6 +444,13 @@ fn is_locals_dump_line(line: &str) -> bool {
     let Some(eq_pos) = trimmed.find(" = ") else { return false };
     let name = &trimmed[..eq_pos];
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A pip-installed tidal-dl-ng crashes at startup with `No module named 'config'` (the package
+/// layout only works from the console script installed by the snapshot). Recognise it so the
+/// log points at the fix instead of a generic traceback.
+fn is_pip_config_error(line: &str) -> bool {
+    line.contains("No module named 'config'") || line.contains("No module named \"config\"")
 }
 
 /// `tidal-dl-ng` warns about FFmpeg being unavailable/unconfigured on every single lossless
@@ -505,6 +522,7 @@ fn run_tidal_dl_ng(args: &[&str], timeout: Duration, mut on_line: impl FnMut(&st
 
     match status {
         Some(status) if status.success() => Ok(()),
+        _ if noise.broken_pip_install => Err("tidal-dl-ng veio de um pip install e está quebrado (No module named 'config'). Reinstale com: uv tool install --force \"git+https://github.com/anabastos/tidal-rat\"".into()),
         Some(status) => Err(format!("tidal-dl-ng exited with {status}")),
         None => Err(format!("tidal-dl-ng timed out after {} minutes (likely stuck waiting on a prompt)", timeout.as_secs() / 60)),
     }
@@ -599,6 +617,19 @@ fn describe_error(error: ureq::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pip_install_error_gets_actionable_hint() {
+        let mut lines = Vec::new();
+        {
+            let mut filter = NoiseFilter::new();
+            let mut on_line = |line: &str| lines.push(line.to_string());
+            filter.filter("ModuleNotFoundError: No module named 'config'", &mut on_line);
+            assert!(filter.broken_pip_install);
+        }
+        assert!(lines.iter().any(|line| line.contains("uv tool install --force")), "log should point at the snapshot install: {lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("ModuleNotFoundError")), "raw traceback line should be replaced: {lines:?}");
+    }
 
     #[test]
     fn forward_lines_survives_non_utf8_output() {
