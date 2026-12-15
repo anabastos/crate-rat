@@ -115,6 +115,9 @@ struct PendingImport {
     playlist_index: usize,
     is_new: bool,
     link: String,
+    /// Folder name typed in the import form for a NEW playlist; `None` means the name fetched
+    /// from the service wins. Ignored when linking an existing playlist (its folder exists).
+    name: Option<String>,
 }
 
 /// Sent from the Tidal download thread as it works through the track list, so the UI can show
@@ -323,13 +326,20 @@ pub struct ImportState {
     pub mode_index: usize,
     pub crate_index: usize,
     pub playlist_index: usize,
+    /// Playlist name field (folder name for a new playlist, read-only display for existing).
     pub name_buffer: String,
     pub name_cursor: usize,
+    /// Playlist link field.
+    pub link_buffer: String,
+    pub link_cursor: usize,
+    /// False = typing goes to the name field, true = to the link field. Existing playlists keep
+    /// this on the link, since their name is already fixed by the folder.
+    pub link_focused: bool,
 }
 
 impl ImportState {
     fn new() -> Self {
-        Self { step: ImportStep::Service, service_index: 0, service: None, is_new: None, mode_index: 0, crate_index: 0, playlist_index: 0, name_buffer: String::new(), name_cursor: 0 }
+        Self { step: ImportStep::Service, service_index: 0, service: None, is_new: None, mode_index: 0, crate_index: 0, playlist_index: 0, name_buffer: String::new(), name_cursor: 0, link_buffer: String::new(), link_cursor: 0, link_focused: false }
     }
 }
 
@@ -1437,31 +1447,40 @@ impl App {
                 return;
             }
             let Some(import) = &mut self.import else { return };
+            if key == KeyCode::Esc {
+                import.step = if import.is_new == Some(true) { ImportStep::Crate } else { ImportStep::Playlist };
+                return;
+            }
+            // New playlists edit both fields; existing ones only edit the link (the name is the
+            // folder that already exists).
+            if matches!(key, KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down) && import.is_new == Some(true) {
+                import.link_focused = !import.link_focused;
+                return;
+            }
+            let cursor = if import.link_focused { &mut import.link_cursor } else { &mut import.name_cursor };
+            let buffer = if import.link_focused { &mut import.link_buffer } else { &mut import.name_buffer };
             match key {
-                KeyCode::Esc => {
-                    import.step = if import.is_new == Some(true) { ImportStep::Crate } else { ImportStep::Playlist };
-                }
-                KeyCode::Left => import.name_cursor = import.name_cursor.saturating_sub(1),
-                KeyCode::Right => import.name_cursor = (import.name_cursor + 1).min(import.name_buffer.chars().count()),
-                KeyCode::Home => import.name_cursor = 0,
-                KeyCode::End => import.name_cursor = import.name_buffer.chars().count(),
+                KeyCode::Left => *cursor = cursor.saturating_sub(1),
+                KeyCode::Right => *cursor = (*cursor + 1).min(buffer.chars().count()),
+                KeyCode::Home => *cursor = 0,
+                KeyCode::End => *cursor = buffer.chars().count(),
                 KeyCode::Backspace => {
-                    if import.name_cursor > 0 {
-                        let byte_index = char_byte_index(&import.name_buffer, import.name_cursor - 1);
-                        import.name_buffer.remove(byte_index);
-                        import.name_cursor -= 1;
+                    if *cursor > 0 {
+                        let byte_index = char_byte_index(buffer, *cursor - 1);
+                        buffer.remove(byte_index);
+                        *cursor -= 1;
                     }
                 }
                 KeyCode::Delete => {
-                    if import.name_cursor < import.name_buffer.chars().count() {
-                        let byte_index = char_byte_index(&import.name_buffer, import.name_cursor);
-                        import.name_buffer.remove(byte_index);
+                    if *cursor < buffer.chars().count() {
+                        let byte_index = char_byte_index(buffer, *cursor);
+                        buffer.remove(byte_index);
                     }
                 }
                 KeyCode::Char(character) => {
-                    let byte_index = char_byte_index(&import.name_buffer, import.name_cursor);
-                    import.name_buffer.insert(byte_index, character);
-                    import.name_cursor += 1;
+                    let byte_index = char_byte_index(buffer, *cursor);
+                    buffer.insert(byte_index, character);
+                    *cursor += 1;
                 }
                 _ => {}
             }
@@ -1540,6 +1559,9 @@ impl App {
                 if import.is_new == Some(true) {
                     import.name_buffer.clear();
                     import.name_cursor = 0;
+                    import.link_buffer.clear();
+                    import.link_cursor = 0;
+                    import.link_focused = false;
                     import.step = ImportStep::Name;
                 } else {
                     let has_playlists = self.crates.get(import.crate_index).is_some_and(|crate_location| !crate_location.playlists.is_empty());
@@ -1552,8 +1574,11 @@ impl App {
                 }
             }
             ImportStep::Playlist => {
-                import.name_buffer.clear();
-                import.name_cursor = 0;
+                import.name_buffer = self.crates.get(import.crate_index).and_then(|crate_location| crate_location.playlists.get(import.playlist_index)).map_or_else(String::new, |playlist| playlist.name.clone());
+                import.name_cursor = import.name_buffer.chars().count();
+                import.link_buffer.clear();
+                import.link_cursor = 0;
+                import.link_focused = true;
                 import.step = ImportStep::Name;
             }
             ImportStep::Name => {}
@@ -1563,18 +1588,23 @@ impl App {
     fn finalize_import(&mut self) {
         let Some(current) = &self.import else { return };
         let fetches_online = matches!(current.service, Some(ImportService::Spotify) | Some(ImportService::SoundCloud) | Some(ImportService::Tidal));
-        if current.name_buffer.trim().is_empty() {
-            self.message = if fetches_online { "Paste a playlist link.".into() } else { "Playlist name can't be empty.".into() };
+        if fetches_online && current.link_buffer.trim().is_empty() {
+            self.message = "Paste a playlist link.".into();
+            return;
+        }
+        if !fetches_online && current.name_buffer.trim().is_empty() {
+            self.message = "Playlist name can't be empty.".into();
             return;
         }
         if let Some(service) = current.service {
             if fetches_online {
-                let link = current.name_buffer.trim().to_string();
+                let link = current.link_buffer.trim().to_string();
                 let is_new = current.is_new.unwrap_or(true);
+                let desired_name = if is_new { Some(current.name_buffer.trim().to_string()).filter(|name| !name.is_empty()) } else { None };
                 let crate_index = current.crate_index;
                 let playlist_index = current.playlist_index;
                 self.import = None;
-                self.start_online_import(service, crate_index, playlist_index, is_new, &link);
+                self.start_online_import(service, crate_index, playlist_index, is_new, &link, desired_name);
                 return;
             }
         }
@@ -1629,11 +1659,11 @@ impl App {
     /// Kicks off the track-metadata fetch (Spotify login happens on that thread too, if
     /// needed) on a background thread and returns to the dashboard immediately.
     /// `poll_spotify_import` picks up the result once it's ready.
-    fn start_online_import(&mut self, service: ImportService, crate_index: usize, playlist_index: usize, is_new: bool, link: &str) {
+    fn start_online_import(&mut self, service: ImportService, crate_index: usize, playlist_index: usize, is_new: bool, link: &str, name: Option<String>) {
         let link = link.to_string();
         self.message = format!("Fetching tracks from {}… (up to 2 min — Esc to cancel)", service.label());
         self.screen = Screen::Dashboard;
-        self.pending_spotify_import = Some(PendingImport { service, crate_index, playlist_index, is_new, link: link.clone() });
+        self.pending_spotify_import = Some(PendingImport { service, crate_index, playlist_index, is_new, link: link.clone(), name });
 
         let (tx, rx) = std::sync::mpsc::channel();
         match service {
@@ -1720,7 +1750,7 @@ impl App {
         }
 
         let folder_name = if pending.is_new {
-            result.name.clone()
+            pending.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| result.name.clone())
         } else {
             self.crates.get(pending.crate_index).and_then(|crate_location| crate_location.playlists.get(pending.playlist_index)).map_or_else(|| result.name.clone(), |playlist| playlist.name.clone())
         };
@@ -1850,7 +1880,7 @@ impl App {
         let playlist_name = view.playlist.name.clone();
         let Some(crate_index) = self.crates.iter().position(|crate_location| crate_location.name == crate_name) else { return };
         let Some(playlist_index) = self.crates[crate_index].playlists.iter().position(|playlist| playlist.name == playlist_name) else { return };
-        self.start_online_import(ImportService::Tidal, crate_index, playlist_index, false, &source_url);
+        self.start_online_import(ImportService::Tidal, crate_index, playlist_index, false, &source_url, None);
     }
 
     /// Checks every Tidal-linked playlist in a crate against Tidal as soon as that crate comes
