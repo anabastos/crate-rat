@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod fmp4;
 mod library;
 mod metadata;
 mod model;

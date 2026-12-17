@@ -117,17 +117,21 @@ fn download_track(client_id: &str, track: &serde_json::Value, dest_dir: &Path, t
         return Err("SoundCloud returned no streams for this track".into());
     }
     let protocol = |transcoding: &serde_json::Value| transcoding["format"]["protocol"].as_str().unwrap_or("").to_string();
+    let mime_of = |transcoding: &serde_json::Value| transcoding["format"]["mime_type"].as_str().unwrap_or("").to_string();
     let is_preview = |transcoding: &serde_json::Value| transcoding["snipped"].as_bool() == Some(true);
-    // Prefer a direct file; fall back to plain (unencrypted) HLS, which is all many tracks
-    // offer now. Encrypted HLS variants are DRM and can't be saved this way.
-    let chosen = transcodings
-        .iter()
-        .filter(|transcoding| !is_preview(transcoding))
-        .find(|transcoding| protocol(transcoding) == "progressive")
-        .or_else(|| transcodings.iter().filter(|transcoding| !is_preview(transcoding)).find(|transcoding| protocol(transcoding) == "hls"))
+    let usable = |wanted_protocol: &str, is_wanted_mime: fn(&str) -> bool| {
+        transcodings.iter().filter(|transcoding| !is_preview(transcoding)).find(|transcoding| protocol(transcoding) == wanted_protocol && is_wanted_mime(&mime_of(transcoding)))
+    };
+    // Only formats rekordbox can read: MP3 (direct file first, then plain HLS) and AAC from
+    // plain HLS, which gets remuxed into a normal .m4a below. Opus streams are skipped:
+    // rekordbox can't open them. Encrypted HLS variants are DRM and can't be saved this way.
+    let chosen = usable("progressive", is_mp3)
+        .or_else(|| usable("hls", is_mp3))
+        .or_else(|| usable("hls", is_aac))
+        .or_else(|| usable("progressive", is_aac))
         .ok_or_else(|| {
-            let available: Vec<String> = transcodings.iter().map(|transcoding| protocol(transcoding)).collect();
-            format!("no downloadable stream (only: {})", available.join(", "))
+            let available: Vec<String> = transcodings.iter().map(|transcoding| format!("{} {}", protocol(transcoding), mime_of(transcoding))).collect();
+            format!("no stream rekordbox can read (only: {})", available.join(", "))
         })?;
 
     let transcoding_url = chosen["url"].as_str().ok_or("missing transcoding url")?;
@@ -139,13 +143,17 @@ fn download_track(client_id: &str, track: &serde_json::Value, dest_dir: &Path, t
     let resolved: serde_json::Value = ureq::get(&lookup_url).call().map_err(|error| format!("could not resolve stream: {}", describe_error(error)))?.into_json().map_err(|error| format!("bad stream response: {error}"))?;
     let stream_url = resolved["url"].as_str().ok_or("no stream url in response")?;
 
-    let mime = chosen["format"]["mime_type"].as_str().unwrap_or("audio/mpeg");
-    let extension = extension_for_mime(mime);
+    let mime = mime_of(chosen);
+    let extension = extension_for_mime(&mime);
     let path = dest_dir.join(format!("{}.{extension}", sanitize_filename(title)));
     // Write to a temporary name first so a failed download never leaves a truncated file
     // that a later rescan would pick up as a real track.
     let partial_path = path.with_extension(format!("{extension}.part"));
-    let result = if protocol(chosen) == "hls" { download_hls(stream_url, &partial_path) } else { download_file(stream_url, &partial_path) };
+    let mut result = if protocol(chosen) == "hls" { download_hls(stream_url, &partial_path) } else { download_file(stream_url, &partial_path) };
+    if result.is_ok() && extension == "m4a" {
+        // AAC over HLS arrives as fragmented MP4, which rekordbox refuses to load.
+        result = defragment_in_place(&partial_path);
+    }
     match result {
         Ok(()) => fs::rename(&partial_path, &path).map_err(|error| format!("could not write file: {error}")),
         Err(error) => {
@@ -167,6 +175,24 @@ fn clean_playlist_link(link: &str) -> String {
 /// Private playlists' share links end in a secret token path segment (`/s-AbC123`).
 fn has_secret_token(link: &str) -> bool {
     link.rsplit('/').next().is_some_and(|segment| segment.starts_with("s-") && segment.len() > 2)
+}
+
+fn is_mp3(mime: &str) -> bool {
+    mime.contains("mpeg") && !mime.contains("mpegurl")
+}
+
+fn is_aac(mime: &str) -> bool {
+    mime.contains("mp4") || mime.contains("aac")
+}
+
+/// Rewrites a fragmented MP4 file as a plain one (no-op for a file that isn't fragmented).
+pub fn defragment_in_place(path: &Path) -> Result<(), String> {
+    let data = fs::read(path).map_err(|error| format!("could not read download: {error}"))?;
+    if !crate::fmp4::is_fragmented(&data) {
+        return Ok(());
+    }
+    let plain = crate::fmp4::defragment(&data).map_err(|error| format!("could not convert to .m4a: {error}"))?;
+    fs::write(path, plain).map_err(|error| format!("could not write file: {error}"))
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {
