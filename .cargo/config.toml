@@ -1,0 +1,7 @@
+# On Linux, route pkg-config lookups through a wrapper that, when ALSA is missing, says which
+# package to install for your distro (see scripts/pkg-config-hint.sh). Only the Linux target
+# names are set, so Windows/macOS builds are untouched, and a PKG_CONFIG_<target> you already
+# export wins over these.
+[env]
+PKG_CONFIG_x86_64_unknown_linux_gnu = { value = "scripts/pkg-config-hint.sh", relative = true }
+PKG_CONFIG_aarch64_unknown_linux_gnu = { value = "scripts/pkg-config-hint.sh", relative = true }

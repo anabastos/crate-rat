@@ -61,6 +61,15 @@ local tracks (with cover art and metadata) right from the terminal.
 cargo run
 ```
 
+No Linux, o áudio usa ALSA, então antes do primeiro build instale os headers dele e o
+pkg-config (se faltar, o próprio erro do `cargo` mostra o comando certo pra sua distro):
+
+```sh
+sudo pacman -S --needed alsa-lib pkgconf            # Arch
+sudo apt install libasound2-dev pkg-config          # Debian/Ubuntu
+sudo dnf install alsa-lib-devel pkgconf-pkg-config  # Fedora
+```
+
 ### Dashboard
 
 - `j`/`k` or arrow keys — move between playlists
