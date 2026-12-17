@@ -20,8 +20,8 @@ local tracks (with cover art and metadata) right from the terminal.
   every track's title/artist/album/duration into a local manifest (Spotify's API has no
   downloadable stream, so this is metadata-only — see below for turning it into real audio).
   Requires your own Spotify Developer app (Client ID, set from Settings).
-- **SoundCloud import**: paste a link to a *public* playlist — no login or app registration
-  needed. Downloads the actual audio (direct or unencrypted HLS streams; Go+-exclusive tracks are skipped).
+- **SoundCloud import**: paste a link to a public playlist, or a private one's secret link
+  (Share > Copy link, ending in `/s-...`) — no login or app registration needed. Downloads the actual audio (direct or unencrypted HLS streams; Go+-exclusive tracks are skipped).
 - **Tidal catalog search**: check which tracks in a playlist exist on Tidal (app-only, no user
   login — just a Client ID/Secret from Settings).
 - **Tidal import + download**: paste a Tidal playlist link to link it (looks up just the name via

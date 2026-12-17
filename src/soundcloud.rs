@@ -24,9 +24,22 @@ pub struct FetchResult {
 /// otherwise.
 pub fn download_playlist(playlist_link: &str, crate_path: &str, existing_folder_name: Option<&str>) -> Result<FetchResult, String> {
     let client_id = fetch_public_client_id()?;
-    let resolve_url = format!("https://api-v2.soundcloud.com/resolve?url={}&client_id={client_id}", percent_encode(playlist_link.trim()));
+    let link = clean_playlist_link(playlist_link);
+    let resolve_url = format!("https://api-v2.soundcloud.com/resolve?url={}&client_id={client_id}", percent_encode(&link));
 
-    let response: serde_json::Value = ureq::get(&resolve_url).call().map_err(|error| format!("could not resolve that link: {}", describe_error(error)))?.into_json().map_err(|error| format!("bad response: {error}"))?;
+    let response: serde_json::Value = match ureq::get(&resolve_url).call() {
+        Ok(response) => response.into_json().map_err(|error| format!("bad response: {error}"))?,
+        // SoundCloud answers 404 both for a mistyped link and for a private playlist opened
+        // without its secret token, which is the usual case for a set still being put together.
+        Err(ureq::Error::Status(404, _)) => {
+            return Err(if has_secret_token(&link) {
+                "SoundCloud says that playlist doesn't exist (404): check the link, or the secret link may have been reset".into()
+            } else {
+                "SoundCloud can't find that playlist (404): if it's private, use its secret link (Share > Copy link, ends in /s-...) or make it public".into()
+            });
+        }
+        Err(error) => return Err(format!("could not resolve that link: {}", describe_error(error))),
+    };
 
     if response["kind"].as_str() != Some("playlist") {
         return Err("that link doesn't point to a playlist".into());
@@ -49,7 +62,12 @@ pub fn download_playlist(playlist_link: &str, crate_path: &str, existing_folder_
     let mut lookup_failures = Vec::new();
     for chunk in stub_ids.chunks(50) {
         let ids = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-        let url = format!("https://api-v2.soundcloud.com/tracks?ids={ids}&client_id={client_id}");
+        let mut url = format!("https://api-v2.soundcloud.com/tracks?ids={ids}&client_id={client_id}");
+        // Tracks of a private playlist are only returned when the lookup carries the
+        // playlist's id and secret token, as the web player does.
+        if let (Some(playlist_id), Some(secret)) = (response["id"].as_u64(), response["secret_token"].as_str()) {
+            url.push_str(&format!("&playlist_id={playlist_id}&playlist_secret_token={}", percent_encode(secret)));
+        }
         let fetched = ureq::get(&url).call().map_err(describe_error).and_then(|response| response.into_json::<Vec<serde_json::Value>>().map_err(|error| error.to_string()));
         match fetched {
             Ok(list) => {
@@ -135,6 +153,20 @@ fn download_track(client_id: &str, track: &serde_json::Value, dest_dir: &Path, t
             Err(error)
         }
     }
+}
+
+/// Trims the pasted link and drops tracking query strings (`?si=...&utm_source=...` from the
+/// app's Share button) and fragments, which the resolve endpoint doesn't need.
+fn clean_playlist_link(link: &str) -> String {
+    let trimmed = link.trim();
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let without_query = without_fragment.split('?').next().unwrap_or(without_fragment);
+    without_query.trim_end_matches('/').to_string()
+}
+
+/// Private playlists' share links end in a secret token path segment (`/s-AbC123`).
+fn has_secret_token(link: &str) -> bool {
+    link.rsplit('/').next().is_some_and(|segment| segment.starts_with("s-") && segment.len() > 2)
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {
@@ -278,6 +310,14 @@ mod tests {
     fn refuses_encrypted_hls() {
         let playlist = "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n#EXTINF:10,\n1.ts\n";
         assert!(parse_hls_segments(playlist, "https://h/p.m3u8").is_err());
+    }
+
+    #[test]
+    fn cleans_shared_playlist_links() {
+        assert_eq!(clean_playlist_link(" https://soundcloud.com/djrambda/sets/n-sei-ainda?si=abc&utm_source=clipboard "), "https://soundcloud.com/djrambda/sets/n-sei-ainda");
+        assert_eq!(clean_playlist_link("https://soundcloud.com/djrambda/sets/n-sei-ainda/s-Ab12Cd/"), "https://soundcloud.com/djrambda/sets/n-sei-ainda/s-Ab12Cd");
+        assert!(has_secret_token("https://soundcloud.com/djrambda/sets/n-sei-ainda/s-Ab12Cd"));
+        assert!(!has_secret_token("https://soundcloud.com/djrambda/sets/n-sei-ainda"));
     }
 
     #[test]
