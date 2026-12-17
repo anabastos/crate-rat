@@ -644,30 +644,53 @@ fn draw_import(frame: &mut Frame, app: &App, area: Rect) {
             }
         }
         ImportStep::Name => {
-            let chars: Vec<char> = import.name_buffer.chars().collect();
-            let cursor = import.name_cursor.min(chars.len());
-            let before: String = chars[..cursor].iter().collect();
-            let after: String = chars[cursor..].iter().collect();
-            let fetches_online = matches!(import.service, Some(ImportService::Spotify) | Some(ImportService::SoundCloud));
-            let label = match import.service {
-                Some(ImportService::Spotify) => "Paste the Spotify playlist link (open.spotify.com/playlist/...):",
-                Some(ImportService::SoundCloud) => "Paste the SoundCloud playlist link (public playlists only):",
-                _ if import.is_new == Some(true) => "New playlist name (also used as the folder name):",
-                _ => "Playlist name on the service:",
+            let is_new = import.is_new == Some(true);
+            let name_focused = !import.link_focused && is_new;
+            let link_focused = import.link_focused || !is_new;
+            let name_label = if is_new {
+                "Playlist name (folder name — blank uses the service's name):"
+            } else {
+                "Playlist name (existing playlist — fixed):"
             };
-            let title = if fetches_online { "✦ PLAYLIST LINK ✦" } else { "✦ PLAYLIST NAME ✦" };
-            let lines = vec![
-                Line::from(Span::styled(label, Style::default().fg(YELLOW))),
-                Line::from(""),
-                Line::from(vec![Span::styled(before, Style::default().fg(INK)), Span::styled("█", Style::default().fg(INK)), Span::styled(after, Style::default().fg(INK))]),
-            ];
-            frame.render_widget(Paragraph::new(lines).block(panel(title)), vertical[2]);
+            let link_label = match import.service {
+                Some(ImportService::Tidal) => "Playlist link (tidal.com/playlist/...):",
+                Some(ImportService::Spotify) => "Playlist link (open.spotify.com/playlist/...):",
+                Some(ImportService::SoundCloud) => "Playlist link (public playlists only):",
+                _ => "Playlist link:",
+            };
+            let field = |label: &str, buffer: &str, cursor: usize, focused: bool, editable: bool| -> Vec<Line<'static>> {
+                let chars: Vec<char> = buffer.chars().collect();
+                let cursor = cursor.min(chars.len());
+                let before: String = chars[..cursor].iter().collect();
+                let after: String = chars[cursor..].iter().collect();
+                let pointer = if focused { "› " } else { "  " };
+                let value_color = if focused { INK } else if editable { CYAN } else { BLUE };
+                let mut value = Vec::new();
+                if buffer.is_empty() && !focused {
+                    value.push(Span::styled("(empty)".to_string(), Style::default().fg(BLUE)));
+                } else {
+                    value.push(Span::styled(before, Style::default().fg(value_color)));
+                }
+                if focused {
+                    value.push(Span::styled("█", Style::default().fg(INK)));
+                }
+                value.push(Span::styled(after, Style::default().fg(value_color)));
+                vec![
+                    Line::from(Span::styled(format!("{pointer}{label}"), Style::default().fg(if focused { YELLOW } else { CYAN }))),
+                    Line::from(std::iter::once(Span::styled("    ", Style::default())).chain(value).collect::<Vec<Span>>()),
+                ]
+            };
+            let mut lines: Vec<Line> = Vec::new();
+            lines.extend(field(name_label, &import.name_buffer, import.name_cursor, name_focused, is_new));
+            lines.push(Line::from(""));
+            lines.extend(field(link_label, &import.link_buffer, import.link_cursor, link_focused, true));
+            frame.render_widget(Paragraph::new(lines).block(panel("✦ PLAYLIST NAME + LINK ✦")), vertical[2]);
         }
     }
 
     let hint = match import.step {
-        ImportStep::Name if matches!(import.service, Some(ImportService::Spotify) | Some(ImportService::SoundCloud)) => "paste the link · Enter fetch tracks · Esc back",
-        ImportStep::Name => "type the name · Enter confirm · Esc back",
+        ImportStep::Name if import.is_new == Some(true) => "Tab switch field · Enter fetch tracks · Esc back",
+        ImportStep::Name => "paste the link · Enter fetch tracks · Esc back",
         _ => "↑/↓ select · Enter confirm · Esc back",
     };
     frame.render_widget(Paragraph::new(Line::from(vec![
